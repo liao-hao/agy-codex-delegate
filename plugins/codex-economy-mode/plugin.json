@@ -1,0 +1,11 @@
+{
+  "name": "codex-economy-mode",
+  "displayName": "Codex 省额度委派模式",
+  "version": "0.1.0",
+  "description": "Toggleable economy-mode rule that nudges Antigravity to offload heavy command execution, diagnostics, and edits to local Codex CLI via the standalone codex-delegate skill.",
+  "suggestedPrompts": [
+    "让 Codex 排查当前项目的问题并汇报结论",
+    "拉 Codex 开会讨论这个方案，并复用当前会话继续深挖",
+    "列出当前目录最近的 Codex 会话，帮我接续上次排查"
+  ]
+}

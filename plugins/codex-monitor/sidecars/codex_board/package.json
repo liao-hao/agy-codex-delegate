@@ -1,0 +1,6 @@
+{
+  "name": "codex_board",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Live right-hand pane monitor for codex-delegate"
+}

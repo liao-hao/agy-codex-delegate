@@ -1,0 +1,12 @@
+{
+  "name": "codex-monitor",
+  "displayName": "Codex 实况面板",
+  "version": "0.1.0",
+  "description": "Live Antigravity side-pane monitor for codex-delegate: watch Codex CLI commands, outputs, thoughts, file edits, token cache stats, and final reports in real time.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "打开 Codex 实况面板，查看当前对话的 Codex 执行过程",
+    "让 Codex 排查当前目录的问题，我会在右边栏实时看进度",
+    "看看最近几次 Codex 委派任务的执行记录和最终报告"
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "command": "node",
+  "args": ["main.mjs"],
+  "restart_policy": "always",
+  "display_name": "Codex 实况",
+  "description": "Live right-hand side pane for codex-delegate runs: real-time Codex commands, outputs, thoughts, file edits, reports, and bound sessions.",
+  "has_web_ui": true,
+  "agent_permissions": {
+    "allows_user_interactions": false
+  },
+  "ui_config": {
+    "display_name": "Codex 实况",
+    "views": [
+      {
+        "path": "/",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+        "title": "Codex 实况"
+      }
+    ]
+  }
+}

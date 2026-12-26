@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Codex 实况</title>
+  <script src="/preload.js"></script>
+  <link rel="stylesheet" href="/styles.css?v=6">
+</head>
+<body>
+  <div id="app" class="app">
+    <header class="header">
+      <div class="header-top">
+        <div class="title-group">
+          <h1 class="title">Codex 实况</h1>
+          <span id="live-pill" class="live-pill idle" role="status">
+            <span class="live-dot" aria-hidden="true"></span>
+            <span id="live-text">空闲</span>
+          </span>
+        </div>
+        <div class="scope-switch" role="group" aria-label="视图范围">
+          <button type="button" id="scope-conv" class="scope-btn active" data-scope="conv">当前对话<span id="scope-conv-count" class="badge-num"></span></button>
+          <button type="button" id="scope-all" class="scope-btn" data-scope="all">全部任务<span id="scope-all-count" class="badge-num"></span></button>
+        </div>
+      </div>
+
+      <section class="account-strip" aria-label="Codex 账号与额度">
+        <button type="button" id="refresh-quota" class="text-btn" title="刷新额度，官方接口缓存 60 秒">刷新</button>
+        <div id="provider"></div><div id="today"></div><div id="limits"></div>
+      </section>
+      <div id="run-strip" class="run-strip hidden" role="listbox" aria-label="运行记录切换"></div>
+
+      <nav class="tabs" role="tablist" aria-label="视图标签">
+        <button type="button" role="tab" class="tab active" data-tab="timeline" aria-selected="true">
+          执行过程<span id="count-timeline" class="tab-count"></span>
+        </button>
+        <button type="button" role="tab" class="tab" data-tab="report" aria-selected="false">
+          最终报告
+        </button>
+        <button type="button" role="tab" class="tab" data-tab="sessions" aria-selected="false">
+          会话列表<span id="count-sessions" class="tab-count"></span>
+        </button>
+      </nav>
+    </header>
+
+    <section id="summary-bar" class="summary-bar hidden"></section>
+
+    <main class="main">
+      <div id="empty-state" class="empty-state hidden">
+        <div class="empty-icon" aria-hidden="true">&gt;_</div>
+        <p id="empty-title" class="empty-title">当前对话还没有 Codex 委派任务</p>
+        <p id="empty-desc" class="empty-desc">在左侧聊天里说「让 codex 排查一下」后，这里会自动实时展示 Codex 的每一步命令和输出。</p>
+        <button type="button" id="empty-switch-all" class="btn-secondary hidden">查看全部历史任务</button>
+      </div>
+
+      <!-- Tab 1: Live Timeline -->
+      <section id="panel-timeline" class="panel active" role="tabpanel">
+        <div id="timeline-toolbar" class="toolbar hidden">
+          <div class="filter-pills" role="group" aria-label="过滤步骤类型">
+            <button type="button" class="chip active" data-filter="all">全部</button>
+            <button type="button" class="chip" data-filter="command_execution">命令</button>
+            <button type="button" class="chip" data-filter="agent_message">说明</button>
+            <button type="button" class="chip" data-filter="file_change">改动</button>
+            <button type="button" class="chip" data-filter="web_search">检索</button>
+          </div>
+          <div class="toolbar-right">
+            <button type="button" id="toggle-all-groups" class="text-btn hidden" title="展开或折叠所有命令组">展开全部</button>
+            <label class="follow-toggle" title="自动滚动到最新执行步骤">
+              <input type="checkbox" id="follow-checkbox">
+              <span>跟随最新</span>
+            </label>
+          </div>
+        </div>
+        <div id="timeline-feed" class="timeline-feed" aria-live="polite"></div>
+        <button type="button" id="jump-latest" class="jump-latest hidden">↓ 最新步骤</button>
+      </section>
+
+      <!-- Tab 2: Final Report & Prompt -->
+      <section id="panel-report" class="panel" role="tabpanel">
+        <div id="report-body" class="report-body"></div>
+      </section>
+
+      <!-- Tab 3: Bound Sessions & History -->
+      <section id="panel-sessions" class="panel" role="tabpanel">
+        <div id="sessions-body" class="sessions-body"></div>
+      </section>
+    </main>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  <script src="/app.js?v=6"></script>
+</body>
+</html>
