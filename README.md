@@ -1,6 +1,12 @@
-# AGY 与 Codex 协作套件
+# Antigravity 的 Codex 委派工具
 
-在 Antigravity（AGY）里调用本机的 OpenAI Codex CLI。AGY 负责澄清需求、设计方案和验收结果，Codex 负责排查复杂问题、修改代码和运行测试。遇到方案分歧时，可以让两者沿用同一条线程多轮讨论，也可以另开只读线程做独立审查。
+Antigravity（AGY）调用本机的 OpenAI Codex CLI 排查问题、修改代码、运行测试和执行只读审查。AGY 负责明确任务、发起调用和验收结果。
+
+同一对话中的后续任务可以自动续接原有 Codex 会话。另有两个可选插件，分别用于在右边栏查看执行过程和开启重型任务自动委派。
+
+<img src="docs/images/codex-monitor.png" width="420" alt="实况面板示例（模拟数据）" />
+
+*Codex 实况面板（模拟数据）*
 
 ## 组件
 
@@ -18,6 +24,8 @@
 - 使用实况面板时需要 Node.js。面板后端由 AGY 内置的 `sidecar_sdk` 托管，无需单独启动服务。
 
 ## 安装与更新
+
+**执行权限**：`run`、`new` 和 `fork` 默认使用 `danger-full-access`。如果只需讨论方案或排查问题，可以让 AGY 指定 `--sandbox read-only`。`review` 固定只读，默认在独立的 `review` 槽位运行。
 
 在仓库根目录执行以下命令，首次安装全部三个组件。只需要手动委派时，可以从循环列表中去掉两个插件。
 
@@ -49,13 +57,11 @@ rsync -aic --exclude-from=.gitignore "$component/" "$HOME/.gemini/config/$compon
 | --- | --- |
 | 委派排查 | 让 Codex 先只读排查测试为什么失败，给出复现步骤。 |
 | 续接任务 | 继续刚才的 Codex 会话，按确认的方案修复并跑回归。 |
-| 多轮对辩 | 你先给出判断，再和 Codex 讨论这两个方案，互相质疑后给出取舍依据。 |
+| 比较方案 | 你先给出判断，再请 Codex 指出两个方案的风险。针对分歧继续追问，最后说明取舍依据。 |
 | 独立审查 | 让 Codex 用 `review` 独立挑刺，只读审查当前改动，标明触发条件和影响范围。 |
 | 查看进度 | 打开 Codex 实况面板，查看当前任务的命令输出和最终报告。 |
 
 首次 `run` 会绑定 AGY 对话、槽位（默认 `main`）和工作目录。三者相同时，后续调用自动续接。换到新对话后，可以让 AGY 先列出当前目录的历史线程，再用 `attach` 接续。更多命令见 [技能说明](skills/codex-delegate/SKILL.md)。
-
-**执行权限**：`run`、`new` 和 `fork` 默认使用 `danger-full-access`。仅讨论或排查时可明确要求 `--sandbox read-only`。`review` 固定只读，默认在独立的 `review` 槽位运行。
 
 启用实况面板后，点击 AGY 后台任务回复中的「Codex 实况」即可打开右边栏。AGY 内的入口为 `[Codex 实况](sidecar://codex-monitor/codex_board/)`。关闭省额度插件后，仍可点名让 Codex 执行任务。
 
