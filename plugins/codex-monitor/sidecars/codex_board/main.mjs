@@ -1,4 +1,4 @@
-// Local Sidecar. All mutations go through the delegate's verified cancel command.
+// Local Sidecar. All mutations go through the delegate CLI.
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createHash } from 'node:crypto';
@@ -421,6 +421,10 @@ function summarizeRun(entry) {
     cwd: m.cwd || '',
     cwdName: m.cwd ? basename(m.cwd) : '',
     sandbox: m.sandbox || 'read-only',
+    model: m.model || '',
+    effort: m.effort || '',
+    modelSource: m.model_source || '',
+    effortSource: m.effort_source || '',
     threadId: m.thread_id || m.expected_thread_id || '',
     title: m.title || '',
     summary: m.summary || '',
@@ -512,6 +516,8 @@ function buildThreadsList(bindingsIndex, currentConvId) {
       title: t.title || '',
       summary: t.summary || '',
       lastSandbox: t.last_sandbox || 'read-only',
+      lastModel: t.last_model || '',
+      lastEffort: t.last_effort || '',
       lastRunId: t.last_run_id || '',
       lastConversationId: t.last_conversation_id || '',
       lastSlot: t.last_slot || 'main',
@@ -544,6 +550,7 @@ const callDelegate = (args) => invoke('/usr/bin/python3', [delegate, ...args, '-
 let cached = { quota: {}, health: {} };
 let expires = 0, pending;
 async function snapshot(refresh = false) {
+  if (refresh && pending) await pending;
   if (pending) return pending;
   if (!refresh && Date.now() < expires) return cached;
   pending = callDelegate(['_monitor']).then(({ stdout }) => {
@@ -591,6 +598,17 @@ app.api('/api/cancel', async ({ runId }) => {
   }
 }, 'POST');
 
+app.api('/api/config', async ({ model, effort }) => {
+  if (![model, effort].every(value => value === null || typeof value === 'string')) return { ok: false };
+  try {
+    await callDelegate(['config', 'set', `--model=${model || 'follow'}`, `--effort=${effort || 'follow'}`, '--json']);
+    const { delegateConfig } = await snapshot(true);
+    return { ok: true, delegateConfig };
+  } catch {
+    return { ok: false };
+  }
+}, 'POST');
+
 app.api('/api/refresh', async () => {
   statsCache = null;
   await snapshot(true);
@@ -598,7 +616,7 @@ app.api('/api/refresh', async () => {
 }, 'POST');
 
 app.api('/api/state', async (data) => {
-  const { quota, health } = await snapshot();
+  const { quota, health, delegateConfig, catalog } = await snapshot();
   const today = dailyStats();
   const currentConv = String(data.conversationId || app.config.conversationId || '').trim();
   const requestedScope = data.scope === 'all' ? 'all' : (data.scope === 'conv' ? 'conv' : 'auto');
@@ -637,7 +655,7 @@ app.api('/api/state', async (data) => {
     ...t, health: health[t.threadId] || allRuns.find(r => r.runId === t.lastRunId)?.health || {},
   }));
   const fingerprintParts = [
-    JSON.stringify([quota, today, health]),
+    JSON.stringify([quota, today, health, delegateConfig, catalog]),
     currentConv,
     effectiveScope,
     selected ? `${selected.runId}:${selected.liveStatus}:${selected.metaStatKey}:${selected.eventsStatKey}:${selected.reportStatKey}` : 'none',
@@ -666,7 +684,7 @@ app.api('/api/state', async (data) => {
     runs: scopedRuns.map(summarizeRun),
     selectedRunId: selected ? selected.runId : '',
     detail: buildRunDetail(selected),
-    threads, quota, today, health,
+    threads, quota, today, health, delegateConfig, catalog,
   };
 }, 'GET');
 

@@ -63,6 +63,8 @@ rsync -aic --exclude-from=.gitignore "$component/" "$HOME/.gemini/config/$compon
 
 首次 `run` 会绑定 AGY 对话、槽位（默认 `main`）和工作目录。三者相同时，后续调用自动续接。换到新对话后，可以让 AGY 先列出当前目录的历史线程，再用 `attach` 接续。更多命令见 [技能说明](skills/codex-delegate/SKILL.md)。
 
+用 `codex-delegate config show|set|clear` 或实况面板的「委派默认」查看和切换全局委派模型与推理档位。未设置的项跟随 Codex 全局配置。
+
 启用实况面板后，点击 AGY 后台任务回复中的「Codex 实况」即可打开右边栏。AGY 内的入口为 `[Codex 实况](sidecar://codex-monitor/codex_board/)`。关闭省额度插件后，仍可点名让 Codex 执行任务。
 
 ## 运行数据与本地自检

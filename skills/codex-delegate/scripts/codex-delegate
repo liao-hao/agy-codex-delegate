@@ -34,6 +34,9 @@ from typing import Any, Dict, List, Optional, Tuple
 
 STATE_VERSION = 1
 DEFAULT_STATE_DIR = Path(os.path.expanduser("~/.local/state/agy-codex"))
+CODEX_HOME = Path(os.environ.get("CODEX_HOME") or "~/.codex").expanduser().resolve()
+MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}")
+EFFORT_RE = re.compile(r"[a-z][a-z0-9_-]{0,23}")
 DEFAULT_MAX_INLINE_BYTES = 6144
 VALID_SANDBOXES = ("read-only", "workspace-write", "danger-full-access")
 REDACT_RE = re.compile(
@@ -173,6 +176,126 @@ def atomic_write_json(path: Path, data: Dict[str, Any]) -> None:
         raise
 
 
+def model_arg(value):
+    if not MODEL_RE.fullmatch(value):
+        raise argparse.ArgumentTypeError("invalid model")
+    return value
+
+
+def effort_arg(value):
+    if not EFFORT_RE.fullmatch(value):
+        raise argparse.ArgumentTypeError("invalid effort")
+    return value
+
+
+def read_codex_config():
+    # Only read the top-level settings needed here, including on macOS Python 3.9.
+    cfg = {"model_provider": "openai"}
+    try:
+        text = (CODEX_HOME / "config.toml").read_text(encoding="utf-8")
+    except OSError:
+        return cfg
+    top = re.split(r"(?m)^[ \t]*\[", text, maxsplit=1)[0]
+    for key, value in re.findall(
+        r"""(?m)^[ \t]*(model_provider|model|model_reasoning_effort)\s*=\s*["']([^"'\n]+)["']""", top
+    ):
+        cfg[key] = value
+    levels = re.search(r"(?m)^[ \t]*enabled-reasoning-efforts\s*=\s*\[([^\]]*)\]", text)
+    if levels:
+        items = re.sub(r"#.*", "", levels[1])
+        cfg["enabled-reasoning-efforts"] = re.findall(r"""["']([a-z][a-z0-9_-]*)["']""", items)
+    return cfg
+
+
+def _clean_token(raw, pattern):
+    if not isinstance(raw, str):
+        return None
+    val = raw.strip()
+    return val if val and val not in ("follow", "default") and pattern.fullmatch(val) else None
+
+
+def read_delegate_config(state):
+    path = state / "config.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    except (OSError, ValueError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    return {
+        "model": _clean_token(data.get("model"), MODEL_RE),
+        "effort": _clean_token(data.get("effort"), EFFORT_RE),
+    }
+
+
+def model_cache():
+    try:
+        data = json.loads((CODEX_HOME / "models_cache.json").read_bytes())
+    except (OSError, ValueError):
+        return {}
+    return {m["slug"]: m for m in data.get("models", []) if m.get("slug")}
+
+
+def supported_efforts(model):
+    return [level["effort"] for level in model.get("supported_reasoning_levels") or [] if level.get("effort")]
+
+
+def resolve_settings(defaults, cfg, models, args=None):
+    def pick(key, global_key, pattern):
+        for source, value in (("cli", getattr(args, key, None)),
+                              ("env", _clean_token(os.getenv("AGY_CODEX_" + key.upper()), pattern)),
+                              ("delegate-config", defaults[key])):
+            if value:
+                return value, source
+        return cfg.get(global_key), "codex-config"
+
+    model, model_source = pick("model", "model", MODEL_RE)
+    effort, effort_source = pick("effort", "model_reasoning_effort", EFFORT_RE)
+    for override in reversed(getattr(args, "config", [])):
+        key, sep, value = override.partition("=")
+        if sep and key.strip() == "model_reasoning_effort":
+            effort, effort_source = value.strip().strip("\"'"), "cli-config"
+            break
+    if effort_source in ("env", "delegate-config"):
+        entry = models.get(model, {})
+        supported = supported_efforts(entry)
+        if supported and effort not in supported:
+            effort = entry.get("default_reasoning_level") or cfg.get("model_reasoning_effort")
+            effort_source = "model-default"
+    return dict(model=model, effort=effort, model_source=model_source,
+                effort_source=effort_source, provider=cfg["model_provider"])
+
+
+def config_status(defaults, cfg, models):
+    settings = resolve_settings(defaults, cfg, models)
+    return dict(**defaults, codex_model=cfg.get("model"), codex_effort=cfg.get("model_reasoning_effort"),
+                provider=settings["provider"], effective_model=settings["model"], effective_effort=settings["effort"],
+                model_source=settings["model_source"], effort_source=settings["effort_source"])
+
+
+def cmd_config(args):
+    state = get_state_dir(args.state_dir)
+    defaults = read_delegate_config(state)
+    changes = {k: getattr(args, k) for k in defaults if hasattr(args, k)}
+    if args.action == "set":
+        if not changes:
+            return fail("config set requires --model or --effort")
+        defaults.update(changes)
+    elif changes:
+        return fail("--model and --effort require config set")
+    elif args.action == "clear":
+        defaults = dict(model=None, effort=None)
+    if args.action != "show":
+        atomic_write_json(state / "config.json", defaults)
+    status = config_status(defaults, read_codex_config(), model_cache())
+    if args.json:
+        print(json.dumps(status))
+    else:
+        for key, value in status.items():
+            print(f"{key}: {value or ('follow' if key in defaults else 'default')}")
+    return 0
+
+
 def load_index(state_dir: Path) -> Dict[str, Any]:
     path = state_dir / "bindings.json"
     if not path.exists():
@@ -246,56 +369,40 @@ def read_prompt(args: argparse.Namespace) -> str:
     return text
 
 
-def build_codex_cmd(
-    mode: str,
-    cwd: str,
-    sandbox: str,
-    report_path: Path,
-    thread_id: Optional[str],
-    model: Optional[str],
-    effort: Optional[str],
-    configs: List[str],
-    images: List[str],
-    add_dirs: List[str],
-) -> List[str]:
-    cmd: List[str] = ["codex", "exec", "-C", cwd, "-s", sandbox]
-    for d in add_dirs:
-        cmd.extend(["--add-dir", canonical_cwd(d)])
+def build_codex_cmd(args, mode, cwd, report_path, thread_id, settings):
+    cmd = ["codex", "exec", "-C", cwd, "-s", args.sandbox]
+    for directory in args.add_dir:
+        cmd.extend(["--add-dir", canonical_cwd(directory)])
 
-    if mode == "create":
+    native = getattr(args, "native_target", None)
+    if native:
+        cmd.append("review")
+    else:
+        if mode in ("resume", "fork"):
+            cmd.append(mode)
         cmd.append("--skip-git-repo-check")
-        cmd.append("--json")
-        cmd.extend(["-o", str(report_path)])
-        if model:
-            cmd.extend(["-m", model])
-        if effort:
-            cmd.extend(["-c", f'model_reasoning_effort="{effort}"'])
-        for c in configs:
-            cmd.extend(["-c", c])
-        for img in images:
-            cmd.extend(["-i", os.path.expanduser(img)])
-        cmd.append("-")
-        return cmd
-
+    cmd.extend(["--json", "-o", str(report_path)])
+    if settings["model_source"] != "codex-config":
+        cmd.extend(["-m", settings["model"]])
+    if settings["effort_source"] in ("cli", "env", "delegate-config"):
+        cmd.extend(["-c", f'model_reasoning_effort="{settings["effort"]}"'])
+    for override in args.config:
+        cmd.extend(["-c", override])
+    for img in args.image:
+        cmd.extend(["-i", os.path.expanduser(img)])
+    if native:
+        return cmd + native
     if mode in ("resume", "fork"):
-        assert thread_id is not None
-        cmd.append(mode)
-        cmd.append("--skip-git-repo-check")
-        cmd.append("--json")
-        cmd.extend(["-o", str(report_path)])
-        if model:
-            cmd.extend(["-m", model])
-        if effort:
-            cmd.extend(["-c", f'model_reasoning_effort="{effort}"'])
-        for c in configs:
-            cmd.extend(["-c", c])
-        for img in images:
-            cmd.extend(["-i", os.path.expanduser(img)])
         cmd.append(thread_id)
-        cmd.append("-")
-        return cmd
+    return cmd + ["-"]
 
-    raise ValueError(f"Unsupported mode: {mode}")
+
+def model_label(meta):
+    if not meta.get("model") and not meta.get("effort") and not meta.get("model_source"):
+        return "model: unrecorded"
+    ms, es = meta.get("model_source") or "unknown", meta.get("effort_source") or "unknown"
+    src = f"source={ms}" if ms == es else f"source={ms}, effort_source={es}"
+    return f"model: {meta.get('model') or 'unknown'} (effort={meta.get('effort') or 'default'}, {src})"
 
 
 def format_usage(usage: Optional[Dict[str, Any]]) -> str:
@@ -332,6 +439,8 @@ def publish_binding(
     summary: Optional[str],
     usage: Optional[Dict[str, Any]],
     increment_turn: bool,
+    model: Optional[str],
+    effort: Optional[str],
     forked_from: Optional[str] = None,
 ) -> None:
     now = utc_now_iso()
@@ -355,6 +464,8 @@ def publish_binding(
             "title": chosen_title,
             "summary": chosen_summary,
             "last_sandbox": sandbox,
+            "last_model": model,
+            "last_effort": effort,
             "last_run_id": run_id,
             "last_conversation_id": conv_id,
             "last_slot": slot,
@@ -377,6 +488,8 @@ def publish_binding(
             "title": chosen_title,
             "summary": chosen_summary,
             "last_sandbox": sandbox,
+            "last_model": model,
+            "last_effort": effort,
             "last_run_id": run_id,
             "created_at": existing_b.get("created_at") if existing_b.get("thread_id") == thread_id else now,
             "updated_at": now,
@@ -467,33 +580,19 @@ def execute_codex_turn(
                 )
                 return 2
 
-        cmd = build_codex_cmd(
-            mode=mode,
-            cwd=cwd,
-            sandbox=sandbox,
-            report_path=report_path,
-            thread_id=target_thread_id,
-            model=args.model,
-            effort=args.effort,
-            configs=args.config or [],
-            images=args.image or [],
-            add_dirs=args.add_dir or [],
-        )
-
+        settings = resolve_settings(read_delegate_config(state_dir), read_codex_config(), model_cache(), args)
+        cmd = build_codex_cmd(args, mode, cwd, report_path, target_thread_id, settings)
         native = getattr(args, "native_target", None)
-        if native:
-            cmd = ["codex", "exec", "-C", cwd, "-s", "read-only", "review", "--json", "-o", str(report_path)]
-            if args.model:
-                cmd += ["-m", args.model]
-            if args.effort:
-                cmd += ["-c", f'model_reasoning_effort="{args.effort}"']
-            cmd += native
         before = {}
+        cached_rollout = None
         if mode == "resume":
             prior = read_index(state_dir)
-            before = health(prior["threads"].get(target_thread_id) or prior["bindings"].get(bkey, {}), state_dir)
+            thread = prior["threads"].get(target_thread_id) or prior["bindings"].get(bkey, {})
+            cached_rollout = thread.get("rollout_path")
+            before = health(thread, state_dir)
         start_monotonic = time.monotonic()
         meta: Dict[str, Any] = {
+            **settings,
             "run_id": run_id,
             "status": "running",
             "mode": mode,
@@ -626,6 +725,8 @@ def execute_codex_turn(
                                         summary=None,
                                         usage=None,
                                         increment_turn=False,
+                                        model=meta["model"],
+                                        effort=meta["effort"],
                                         forked_from=forked_from,
                                     )
                                     published_initial = True
@@ -710,6 +811,11 @@ def execute_codex_turn(
             report_path.write_text(report_text, encoding="utf-8")
 
         final_thread_id = observed_thread_id or (target_thread_id if mode == "resume" else None)
+        if final_thread_id:
+            context = last_turn_context(final_thread_id, cached_rollout if final_thread_id == target_thread_id else None)
+            for key in ("model", "effort"):
+                if context.get(key):
+                    meta[key] = context[key]
         summary_text = args.title or clean_summary(report_text)
 
         if interrupted_sig:
@@ -737,10 +843,10 @@ def execute_codex_turn(
                 summary=summary_text or None,
                 usage=last_usage,
                 increment_turn=(status == "ok"),
+                model=meta["model"],
+                effort=meta["effort"],
                 forked_from=forked_from,
             )
-
-        if final_thread_id and not thread_mismatch_err and not lock_conflict_err:
             current = health(read_index(state_dir)["threads"].get(final_thread_id, {}), state_dir)
             meta["health"] = before if hint(before) else current
         meta["status"] = status
@@ -760,6 +866,7 @@ def execute_codex_turn(
             f"action: {action_label}",
             f"run_id: {run_id}",
             f"thread_id: {final_thread_id or 'none'}",
+            model_label(meta),
             f"slot: {slot}",
             f"sandbox: {sandbox}",
             f"cwd: {cwd}",
@@ -830,9 +937,6 @@ def threshold(name, default):
     return default
 
 
-CODEX_HOME = Path(os.environ.get("CODEX_HOME") or "~/.codex").expanduser().resolve()
-
-
 def locate_rollout(tid, cached=None):
     if not tid or not re.fullmatch(r"[0-9a-fA-F-]{36}", tid):
         return None
@@ -847,6 +951,29 @@ def locate_rollout(tid, cached=None):
     except (sqlite3.Error, OSError):
         pass
     return next((CODEX_HOME / "sessions").rglob("*-" + tid + ".jsonl"), None)
+
+
+def last_turn_context(tid, cached=None):
+    try:
+        path = locate_rollout(tid, cached)
+        if not path:
+            return {}
+        limit = 256 * 1024
+        with path.open("rb") as stream:
+            stream.seek(max(0, path.stat().st_size - limit))
+            tail = stream.read(limit)
+    except OSError:
+        return {}
+    for line in reversed(tail.splitlines()):
+        if b'"turn_context"' not in line:
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:  # The first line in the tail may be partial.
+            continue
+        if event.get("type") == "turn_context":
+            return event.get("payload") or {}
+    return {}
 
 
 def health(t, state=None):
@@ -1104,19 +1231,35 @@ def latest_limits(provider):
     return {}, None
 
 
+def model_catalog(cfg, models, defaults):
+    slugs = [slug for slug, m in models.items() if m.get("visibility") == "list"]
+    slugs.extend([defaults["model"], cfg.get("model")])
+    try:
+        with closing(sqlite3.connect((CODEX_HOME / "state_5.sqlite").as_uri() + "?mode=ro",
+                                     uri=True, timeout=0.1)) as db:
+            rows = db.execute("SELECT model FROM threads WHERE model IS NOT NULL AND model != '' "
+                              "GROUP BY model ORDER BY MAX(updated_at) DESC LIMIT 25")
+            slugs.extend(slug for slug, in rows if models.get(slug, {}).get("visibility") != "hide")
+    except sqlite3.Error:
+        pass
+    entries = []
+    for slug in dict.fromkeys(filter(None, slugs)):
+        model = models.get(slug, {})
+        entries.append(dict(slug=slug, efforts=supported_efforts(model),
+                            defaultEffort=model.get("default_reasoning_level")))
+    common = ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"]
+    return dict(models=entries, efforts=list(dict.fromkeys(cfg.get("enabled-reasoning-efforts", []) + common)))
+
+
 def monitor_snapshot(args):
     state = Path(args.state_dir)
-    cfg = {"model_provider": "openai"}
-    try:
-        with (CODEX_HOME / "config.toml").open() as stream:
-            for line in stream:
-                if line.lstrip().startswith("["):
-                    break
-                match = re.match(r"""^\s*(model_provider|model|model_reasoning_effort)\s*=\s*["']([\w.-]+)["']""", line)
-                if match:
-                    cfg[match[1]] = match[2]
-    except OSError:
-        pass
+    cfg = read_codex_config()
+    models = model_cache()
+    defaults = read_delegate_config(state)
+    status = config_status(defaults, cfg, models)
+    delegate_config = dict(**defaults, effectiveModel=status["effective_model"], effectiveEffort=status["effective_effort"],
+                           modelSource=status["model_source"], effortSource=status["effort_source"],
+                           codexModel=status["codex_model"], codexEffort=status["codex_effort"])
     provider = cfg["model_provider"]
     q = dict(provider=provider, model=cfg.get("model"), effort=cfg.get("model_reasoning_effort"),
              account=None, windows=[], source=None)
@@ -1149,7 +1292,8 @@ def monitor_snapshot(args):
     threads = load_index(state)["threads"]
     snapshot = {tid: health(t) for tid, t in sorted(threads.items(),
                 key=lambda pair: pair[1].get("updated_at", ""), reverse=True)[:40]}
-    print(json.dumps({"quota": q, "health": snapshot}, allow_nan=False))
+    print(json.dumps(dict(quota=q, health=snapshot, delegateConfig=delegate_config,
+                          catalog=model_catalog(cfg, models, defaults)), allow_nan=False))
     return 0
 
 
@@ -1270,6 +1414,8 @@ def _attach_locked(args, state_dir, conv_id, cwd):
         summary=src_thread_meta.get("summary"),
         usage=src_thread_meta.get("last_usage"),
         increment_turn=False,
+        model=src_thread_meta.get("last_model"),
+        effort=src_thread_meta.get("last_effort"),
     )
 
     print(
@@ -1432,6 +1578,7 @@ def cmd_status_global(state_dir: Path, args: argparse.Namespace) -> int:
             print(
                 f"#{i} {m.get('run_id')} | RUNNING | slot={m.get('slot')} | sandbox={m.get('sandbox')}\n"
                 f"   thread_id: {m.get('thread_id') or '(starting)'}\n"
+                f"   {model_label(m)}\n"
                 f"   cwd: {m.get('cwd')}\n"
                 f"   started_at: {m.get('started_at')} | pid={m.get('codex_pid') or m.get('wrapper_pid')}\n"
                 f"   activity: {m.get('last_activity')}\n"
@@ -1454,6 +1601,7 @@ def cmd_status_global(state_dir: Path, args: argparse.Namespace) -> int:
             print(
                 f"#{i} {m.get('run_id')} | {st} ({dur}) | {m.get('thread_id') or 'none'} | cwd={m.get('cwd')}\n"
                 f"   summary: {label}\n"
+                f"   {model_label(m)}\n"
                 f"   report: {rdir / 'report.md'}"
             )
     elif not active:
@@ -1487,6 +1635,7 @@ def cmd_status(args: argparse.Namespace) -> int:
         ):
             if meta.get(k) is not None:
                 print(f"{k}: {meta[k]}")
+        print(model_label(meta))
         show_health(state_dir, meta)
         if meta.get("usage"):
             print(f"usage: {format_usage(meta['usage'])}")
@@ -1522,6 +1671,10 @@ def cmd_status(args: argparse.Namespace) -> int:
     print(f"conversation_id: {conv_id}")
     print(f"slot: {args.slot}")
     print(f"cwd: {cwd}")
+    if busy_b and holder_b.get("run_id"):
+        active_path = state_dir / "runs" / holder_b["run_id"] / "meta.json"
+        if active_path.exists():
+            print(model_label(json.loads(active_path.read_text(encoding="utf-8"))))
     if not rec:
         print("bound: false")
         if busy_b:
@@ -1554,10 +1707,18 @@ def cmd_status(args: argparse.Namespace) -> int:
         mpath = state_dir / "runs" / last_run / "meta.json"
         if mpath.exists():
             m = json.loads(mpath.read_text(encoding="utf-8"))
+            if not busy_b:
+                print(model_label(m))
             print(f"last_run_id: {last_run} ({m.get('status')}, activity={m.get('last_activity')})")
             print(f"last_report_path: {state_dir / 'runs' / last_run / 'report.md'}")
             print(f"last_events_path: {state_dir / 'runs' / last_run / 'events.jsonl'}")
     return 0
+
+
+def add_model_args(p):
+    p.add_argument("-m", "--model", type=model_arg, help="Override Codex model")
+    p.add_argument("--effort", type=effort_arg, help="Override model_reasoning_effort")
+    p.add_argument("-c", "--config", action="append", default=[], help="Extra codex -c key=value (repeatable)")
 
 
 def add_common_exec_args(p: argparse.ArgumentParser) -> None:
@@ -1573,9 +1734,7 @@ def add_common_exec_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--title", default=None, help="Short task label stored for cross-conversation list/attach")
     p.add_argument("--prompt", default=None, help="Inline prompt string (default: read from stdin)")
     p.add_argument("--prompt-file", default=None, help="Read prompt from file")
-    p.add_argument("-m", "--model", default=None, help="Override Codex model")
-    p.add_argument("--effort", default=None, help="Override model_reasoning_effort (e.g. low/medium/high/xhigh)")
-    p.add_argument("-c", "--config", action="append", default=[], help="Extra codex -c key=value (repeatable)")
+    add_model_args(p)
     p.add_argument("-i", "--image", action="append", default=[], help="Attach image file (repeatable)")
     p.add_argument("--add-dir", action="append", default=[], help="Extra writable dir (repeatable)")
     p.add_argument(
@@ -1594,6 +1753,16 @@ def build_parser() -> argparse.ArgumentParser:
         description="Stateful Codex CLI delegate with automatic per-conversation session reuse.",
     )
     sub = parser.add_subparsers(dest="subcommand", required=True)
+
+    config = sub.add_parser("config", help="Show or change global delegation defaults")
+    config.add_argument("action", nargs="?", default="show", choices=("show", "set", "clear"))
+    for name, validate in (("model", model_arg), ("effort", effort_arg)):
+        config.add_argument("--" + name, default=argparse.SUPPRESS,
+                            type=lambda s, check=validate: None if s in ("follow", "default", "") else check(s),
+                            help="Set default or use 'follow' for Codex settings")
+    config.add_argument("--state-dir")
+    config.add_argument("--json", action="store_true")
+    config.set_defaults(func=cmd_config)
 
     monitor = sub.add_parser("_monitor", help="Read-only local Sidecar snapshot")
     monitor.add_argument("--state-dir", required=True)
@@ -1616,12 +1785,11 @@ def build_parser() -> argparse.ArgumentParser:
     review.add_argument("--fork-from", help="Source slot for adversarial review")
     review.add_argument("--slot", default="review")
     review.add_argument("--sandbox", choices=("read-only",), default="read-only")
-    review.add_argument("--effort", choices=("none", "minimal", "low", "medium", "high", "xhigh"))
-    review.add_argument("-m", "--model")
+    add_model_args(review)
     for name in ("cwd", "conversation", "state-dir", "title", "prompt", "prompt-file", "focus"):
         review.add_argument("--" + name)
     review.add_argument("--max-inline-bytes", type=int, default=DEFAULT_MAX_INLINE_BYTES)
-    review.set_defaults(func=cmd_review, config=[], image=[], add_dir=[])
+    review.set_defaults(func=cmd_review, image=[], add_dir=[])
 
     p_run = sub.add_parser("run", help="Resume bound Codex thread for (conv, slot, cwd), or create one if absent")
     add_common_exec_args(p_run)

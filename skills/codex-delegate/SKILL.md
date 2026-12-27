@@ -33,6 +33,7 @@ Invoke via `run_command` with `WaitMsBeforeAsync=500`, `NotificationTimeoutSecon
 PROMPT
 ```
 
+- Omit `-m` and `--effort` to use the delegation defaults unless the user explicitly requests a model or effort for this turn. View or change defaults with `codex-delegate config show|set|clear` or the live panel.
 - **Sandbox**: Defaults to `danger-full-access` (YOLO, omit `--sandbox`). Pass `--sandbox read-only` or `workspace-write` only when restriction is required (e.g. read-only discussion or explicit user constraint).
 - **`run` (auto-resume)**: Creates a thread bound to `(conversation_id, slot, cwd)` (`slot=main` by default) on first call and resumes it on follow-ups. Send **only delta context** on follow-ups.
 - **`fork`**: Branches history without polluting `main` (`codex-delegate fork --slot alt --cwd "$PWD" <<'PROMPT' ...`). Defaults source to destination slot if bound, otherwise `main` (or pass `--from-slot` / `<THREAD_UUID>`).

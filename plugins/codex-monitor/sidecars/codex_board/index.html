@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Codex 实况</title>
   <script src="/preload.js"></script>
-  <link rel="stylesheet" href="/styles.css?v=6">
+  <link rel="stylesheet" href="/styles.css?v=7">
 </head>
 <body>
   <div id="app" class="app">
@@ -27,6 +27,18 @@
       <section class="account-strip" aria-label="Codex 账号与额度">
         <button type="button" id="refresh-quota" class="text-btn" title="刷新额度，官方接口缓存 60 秒">刷新</button>
         <div id="provider"></div><div id="today"></div><div id="limits"></div>
+        <div id="delegate-defaults" class="hidden">
+          <div class="config-row">
+            <label for="delegate-model">委派默认</label>
+            <select id="delegate-model" aria-label="委派默认模型"></select>
+            <select id="delegate-effort" aria-label="委派默认推理档位"></select>
+          </div>
+          <form id="custom-model" class="config-row hidden">
+            <input id="model-name" placeholder="输入模型名" aria-label="自定义模型名" maxlength="128" required>
+            <button class="copy-btn" type="submit">确定</button>
+            <button class="copy-btn" type="button" id="cancel-model">取消</button>
+          </form>
+        </div>
       </section>
       <div id="run-strip" class="run-strip hidden" role="listbox" aria-label="运行记录切换"></div>
 
@@ -88,6 +100,6 @@
   </div>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
-  <script src="/app.js?v=6"></script>
+  <script src="/app.js?v=7"></script>
 </body>
 </html>

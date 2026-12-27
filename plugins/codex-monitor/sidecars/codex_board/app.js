@@ -323,6 +323,81 @@
       ? `<div>最近会话快照 · ${esc(formatShortTime(q.asOf))}${q.provider !== 'openai' ? ' · 非代理池总额' : ''}</div>` + windows.join('') : windows.join('');
   }
 
+  const modelSelect = $('delegate-model');
+  const effortSelect = $('delegate-effort');
+  const customForm = $('custom-model');
+  const modelName = $('model-name');
+  let saving = false;
+
+  function renderDefaults() {
+    const { delegateConfig: cfg, catalog } = state.data || {};
+    if (!cfg || !catalog || saving || !customForm.classList.contains('hidden')) return;
+    if ([modelSelect, effortSelect].includes(document.activeElement)) return;
+    $('delegate-defaults').classList.remove('hidden');
+    const follow = value => new Option(`跟随全局 (${value || '默认'})`, '');
+    modelSelect.replaceChildren(follow(cfg.codexModel), ...catalog.models.map(m => new Option(m.slug, m.slug)),
+      new Option('自定义…', '__custom__'));
+    modelSelect.value = cfg.model || '';
+    const selected = catalog.models.find(m => m.slug === (cfg.model || cfg.effectiveModel));
+    const levels = selected?.efforts.length ? selected.efforts : catalog.efforts;
+    effortSelect.replaceChildren(follow(cfg.codexEffort), ...levels.map(level => new Option(level, level)));
+    if (cfg.effort && !levels.includes(cfg.effort)) {
+      const label = cfg.effortSource === 'model-default' ? `${cfg.effort} → ${cfg.effectiveEffort || '默认'}` : cfg.effort;
+      effortSelect.add(new Option(label, cfg.effort));
+    }
+    effortSelect.value = cfg.effort || '';
+    modelSelect.title = `生效模型 ${cfg.effectiveModel || '默认'} · ${cfg.modelSource}`;
+    effortSelect.title = `生效档位 ${cfg.effectiveEffort || '默认'} · ${cfg.effortSource}`;
+  }
+
+  function toggleCustom(open) {
+    customForm.classList.toggle('hidden', !open);
+    modelSelect.disabled = effortSelect.disabled = open || saving;
+    if (open) {
+      modelName.value = '';
+      modelName.focus();
+    } else {
+      renderDefaults();
+    }
+  }
+
+  async function saveDefaults(model) {
+    saving = true;
+    modelSelect.disabled = effortSelect.disabled = true;
+    try {
+      await post('/api/config', { model, effort: effortSelect.value });
+      customForm.classList.add('hidden');
+      showToast('委派默认已更新');
+      await fetchState(true);
+    } catch {
+      showToast('保存失败，请检查模型名和档位');
+    } finally {
+      saving = false;
+      modelSelect.disabled = effortSelect.disabled = !customForm.classList.contains('hidden');
+      renderDefaults();
+    }
+  }
+
+  modelSelect.onchange = () => modelSelect.value === '__custom__' ? toggleCustom(true) : saveDefaults(modelSelect.value);
+  effortSelect.onchange = () => saveDefaults(modelSelect.value);
+  modelSelect.onblur = effortSelect.onblur = () => requestAnimationFrame(renderDefaults);
+  customForm.onsubmit = event => {
+    event.preventDefault();
+    if (!saving && modelName.value.trim()) saveDefaults(modelName.value.trim());
+  };
+  $('cancel-model').onclick = () => toggleCustom(false);
+
+  function modelLabel(model, effort) {
+    return [model, effort].filter(Boolean).join(' · ');
+  }
+
+  function modelTag(model, effort, source, effortSource) {
+    if (!model) return '';
+    const label = modelLabel(model, effort);
+    const title = source ? `${label}（模型 ${source}，档位 ${effortSource}）` : label;
+    return `<span class="tag model-tag" title="${esc(title)}">${esc(label)}</span>`;
+  }
+
   function renderHeader(data) {
     const pill = $('live-pill');
     const liveText = $('live-text');
@@ -352,7 +427,8 @@
         const active = r.runId === data.selectedRunId;
         const label = r.title || r.summary || r.cwdName || r.runId;
         const slotPrefix = r.slot && r.slot !== 'main' ? `[${r.slot}] ` : '';
-        return `<button type="button" class="run-chip${active ? ' active' : ''}" data-run-id="${esc(r.runId)}" title="${esc(label)} (${esc(r.cwd)})">
+        const model = r.model ? ' · ' + modelLabel(r.model, r.effort) : '';
+        return `<button type="button" class="run-chip${active ? ' active' : ''}" data-run-id="${esc(r.runId)}" title="${esc(label)} (${esc(r.cwd)})${esc(model)}">
           <span class="status-dot ${esc(r.status)}"></span>
           <span class="run-chip-label">${esc(slotPrefix + label)}</span>
         </button>`;
@@ -389,6 +465,7 @@
         <span class="tag ${statusTagClass(detail.status)}" id="summary-status-tag">${statusLabel(detail.status)} · <span id="elapsed-clock" data-started="${esc(detail.startedAt)}" data-running="${detail.status === 'running' ? '1' : '0'}">${esc(durStr)}</span></span>
       </div>
       <div class="summary-meta">
+        ${modelTag(detail.model, detail.effort, detail.modelSource, detail.effortSource)}
         ${healthTag(detail.health)}
         <span class="tag">${esc(detail.sandbox)}</span>
         ${detail.slot && detail.slot !== 'main' ? `<span class="tag">slot:${esc(detail.slot)}</span>` : ''}
@@ -827,6 +904,7 @@
             ${t.boundToCurrent ? `<span class="tag ok">当前对话 · ${esc(t.boundSlots.join(','))}</span>` : `<span class="tag">${esc(formatShortTime(t.updatedAt))}</span>`}
           </div>
           <div class="summary-meta">
+            ${modelTag(t.lastModel, t.lastEffort)}
             <span class="tag">${esc(t.cwdName || t.cwd)}</span>
             ${healthTag(t.health)}
             <span class="tag">turns:${t.turns}</span>
@@ -853,6 +931,7 @@
           <span class="tag ${statusTagClass(r.status)}">${statusLabel(r.status)} · ${esc(r.status === 'running' ? formatElapsedSince(r.startedAt) : formatDuration(r.durationS))}</span>
         </div>
         <div class="summary-meta">
+          ${modelTag(r.model, r.effort, r.modelSource, r.effortSource)}
           <span class="tag">${esc(formatShortTime(r.startedAt))}</span>
           <span class="tag">${esc(r.cwdName || r.cwd)}</span>
           <span class="tag">${esc(r.sandbox)}</span>
@@ -867,6 +946,7 @@
   function renderAll(data) {
     renderHeader(data);
     renderQuota(data);
+    renderDefaults();
     const hasDetail = Boolean(data.detail);
     const emptyEl = $('empty-state');
 
